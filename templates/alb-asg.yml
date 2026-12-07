@@ -1,0 +1,249 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Stack 5 - ALB, Target Group, Launch Template, Auto Scaling Group y Warm Pool
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: ID de la VPC donde se desplegara la arquitectura escalable
+  PublicSubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: Lista de al menos dos subredes publicas en distintas AZ para el ALB y el ASG
+  AlbSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: ID del Security Group del ALB creado en el Stack 3
+  Ec2SecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: ID del Security Group de EC2 creado en el Stack 3
+  InstanceProfileName:
+    Type: String
+    Description: Nombre del Instance Profile IAM creado en el Stack 2
+  BucketName:
+    Type: String
+    Description: Nombre del bucket S3 privado creado en el Stack 1
+  AppZipKey:
+    Type: String
+    Default: app/site.zip
+    Description: Clave del archivo .zip dentro del bucket S3
+  InstanceType:
+    Type: String
+    Default: t3.micro
+    AllowedValues:
+      - t3.micro
+      - t3.small
+    Description: Tipo de instancia EC2 para el Launch Template
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+    Description: AMI mas reciente de Amazon Linux 2023
+  MinSize:
+    Type: Number
+    Default: 1
+    MinValue: 0
+    Description: Numero minimo de instancias en el Auto Scaling Group
+  MaxSize:
+    Type: Number
+    Default: 3
+    MinValue: 1
+    Description: Numero maximo de instancias en el Auto Scaling Group
+  DesiredCapacity:
+    Type: Number
+    Default: 2
+    MinValue: 0
+    Description: Capacidad deseada inicial del Auto Scaling Group
+
+Resources:
+  WebTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: TG-Yorly-Quintero
+      Port: 80
+      Protocol: HTTP
+      VpcId: !Ref VpcId
+      TargetType: instance
+      HealthCheckEnabled: true
+      HealthCheckProtocol: HTTP
+      HealthCheckPath: /status.html
+      HealthCheckIntervalSeconds: 30
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 3
+      Tags:
+        - Key: Name
+          Value: TG-Yorly-Quintero
+
+  ApplicationLoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: ALB-Yorly-Quintero
+      Scheme: internet-facing
+      Type: application
+      IpAddressType: ipv4
+      SecurityGroups:
+        - !Ref AlbSecurityGroupId
+      Subnets: !Ref PublicSubnetIds
+      Tags:
+        - Key: Name
+          Value: ALB-Yorly-Quintero
+        - Key: Responsable
+          Value: Yorly-Quintero
+
+  HttpListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref ApplicationLoadBalancer
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref WebTargetGroup
+
+  WebLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: LT-Yorly-Quintero
+      VersionDescription: v1-despliegue-inicial-s3
+      LaunchTemplateData:
+        ImageId: !Ref LatestAmiId
+        InstanceType: !Ref InstanceType
+        IamInstanceProfile:
+          Name: !Ref InstanceProfileName
+        NetworkInterfaces:
+          - DeviceIndex: 0
+            Groups:
+              - !Ref Ec2SecurityGroupId
+            AssociatePublicIpAddress: true
+        TagSpecifications:
+          - ResourceType: instance
+            Tags:
+              - Key: Name
+                Value: ASG-Web-Yorly-Quintero
+              - Key: Responsable
+                Value: Yorly-Quintero
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            LOG_DEBUG="/tmp/debug.log"
+            echo "INICIO SCRIPT ASG" >> $LOG_DEBUG
+
+            yum update -y >> $LOG_DEBUG 2>&1
+            yum install -y httpd aws-cli unzip >> $LOG_DEBUG 2>&1
+
+            systemctl start httpd
+            systemctl enable httpd
+            echo "Apache iniciado" >> $LOG_DEBUG
+
+            BUCKET="${BucketName}"
+            S3_KEY="${AppZipKey}"
+            ZIP_BASENAME=$(basename "$S3_KEY")
+
+            mkdir -p /tmp/app
+            aws s3 cp "s3://$BUCKET/$S3_KEY" "/tmp/app/$ZIP_BASENAME" >> $LOG_DEBUG 2>&1
+
+            if [ -f "/tmp/app/$ZIP_BASENAME" ]; then
+              echo "ZIP descargado correctamente" >> $LOG_DEBUG
+              unzip -o "/tmp/app/$ZIP_BASENAME" -d /var/www/html/ >> $LOG_DEBUG 2>&1
+            else
+              echo "ERROR: No se descargo el ZIP" >> $LOG_DEBUG
+            fi
+
+            chmod -R 755 /var/www/html
+
+            TOKEN=$(curl -s -X PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 21600")
+            INSTANCE_ID=$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/instance-id)
+            PRIVATE_IP=$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/local-ipv4)
+            PUBLIC_IP=$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/public-ipv4)
+
+            timedatectl set-timezone America/Bogota
+            FECHA=$(date +"%Y-%m-%d_%H-%M-%S")
+
+            cat <<EOF > /var/www/html/status.html
+            <h1>Aplicacion escalable desplegada desde S3</h1>
+            <p>Archivo desplegado: $S3_KEY</p>
+            <p>Fecha: $FECHA</p>
+            <p>Instancia: $INSTANCE_ID</p>
+            <p>IP Publica: $PUBLIC_IP</p>
+            <p>IP Privada: $PRIVATE_IP</p>
+            EOF
+
+            LOG_FILE="/tmp/deploy-log.txt"
+            {
+              echo "==================================="
+              echo "DESPLIEGUE ASG"
+              echo "Fecha: $FECHA"
+              echo "Instancia: $INSTANCE_ID"
+              echo "IP Publica: $PUBLIC_IP"
+              echo "IP Privada: $PRIVATE_IP"
+              echo "Archivo desplegado: $S3_KEY"
+              echo "Bucket origen: $BUCKET"
+              echo "==================================="
+            } >> $LOG_FILE
+
+            aws s3 cp "$LOG_FILE" "s3://$BUCKET/logs/deploy/deploy_${!INSTANCE_ID}_${!FECHA}.txt" >> $LOG_DEBUG 2>&1
+            aws s3 cp "$LOG_DEBUG" "s3://$BUCKET/logs/debug/debug_${!INSTANCE_ID}_${!FECHA}.txt" >> /dev/null 2>&1
+
+            echo "FIN SCRIPT ASG" >> $LOG_DEBUG
+
+  WebAutoScalingGroup:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    DependsOn: HttpListener
+    Properties:
+      AutoScalingGroupName: ASG-Yorly-Quintero
+      VPCZoneIdentifier: !Ref PublicSubnetIds
+      LaunchTemplate:
+        LaunchTemplateId: !Ref WebLaunchTemplate
+        Version: !GetAtt WebLaunchTemplate.LatestVersionNumber
+      TargetGroupARNs:
+        - !Ref WebTargetGroup
+      MinSize: !Ref MinSize
+      MaxSize: !Ref MaxSize
+      DesiredCapacity: !Ref DesiredCapacity
+      HealthCheckType: ELB
+      HealthCheckGracePeriod: 120
+      Tags:
+        - Key: Name
+          Value: ALB-ASG-Yorly-Quintero
+          PropagateAtLaunch: true
+        - Key: Responsable
+          Value: Yorly-Quintero
+          PropagateAtLaunch: true
+
+  WebWarmPool:
+    Type: AWS::AutoScaling::WarmPool
+    Properties:
+      AutoScalingGroupName: !Ref WebAutoScalingGroup
+      MinSize: 1
+      MaxGroupPreparedCapacity: 2
+      PoolState: Stopped
+      InstanceReusePolicy:
+        ReuseOnScaleIn: true
+
+Outputs:
+  LoadBalancerArn:
+    Description: ARN del Application Load Balancer
+    Value: !Ref ApplicationLoadBalancer
+    Export:
+      Name: !Sub "${AWS::StackName}-LoadBalancerArn"
+  LoadBalancerDnsName:
+    Description: DNS publico del Application Load Balancer
+    Value: !GetAtt ApplicationLoadBalancer.DNSName
+    Export:
+      Name: !Sub "${AWS::StackName}-LoadBalancerDnsName"
+  TargetGroupArn:
+    Description: ARN del Target Group
+    Value: !Ref WebTargetGroup
+    Export:
+      Name: !Sub "${AWS::StackName}-TargetGroupArn"
+  LaunchTemplateId:
+    Description: ID del Launch Template inicial
+    Value: !Ref WebLaunchTemplate
+    Export:
+      Name: !Sub "${AWS::StackName}-LaunchTemplateId"
+  LaunchTemplateLatestVersion:
+    Description: Version inicial del Launch Template
+    Value: !GetAtt WebLaunchTemplate.LatestVersionNumber
+    Export:
+      Name: !Sub "${AWS::StackName}-LaunchTemplateLatestVersion"
+  AutoScalingGroupName:
+    Description: Nombre del Auto Scaling Group
+    Value: !Ref WebAutoScalingGroup
+    Export:
+      Name: !Sub "${AWS::StackName}-AutoScalingGroupName"
