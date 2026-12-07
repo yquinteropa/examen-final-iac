@@ -1,0 +1,164 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Stack 4 - Instancia EC2 Amazon Linux con Elastic IP y despliegue desde S3
+
+Parameters:
+  BucketName:
+    Type: String
+    Description: Nombre del bucket S3 privado creado en el Stack 1
+  AppZipKey:
+    Type: String
+    Default: app/site.zip
+    Description: Clave del archivo .zip dentro del bucket S3 (por ejemplo app/site.zip)
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: Subred publica de la VPC donde se ubicara la instancia EC2
+  Ec2SecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: ID del Security Group de EC2 creado en el Stack 3
+  InstanceProfileName:
+    Type: String
+    Description: Nombre del Instance Profile IAM creado en el Stack 2
+  InstanceType:
+    Type: String
+    Default: t3.micro
+    AllowedValues:
+      - t3.micro
+      - t3.small
+    Description: Tipo de instancia EC2
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+    Description: AMI mas reciente de Amazon Linux 2023
+
+Resources:
+  StaticWebInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref InstanceProfileName
+      NetworkInterfaces:
+        - DeviceIndex: "0"
+          SubnetId: !Ref SubnetId
+          GroupSet:
+            - !Ref Ec2SecurityGroupId
+          AssociatePublicIpAddress: true
+      Tags:
+        - Key: Name
+          Value: EC2-Yorly-Quintero
+        - Key: Responsable
+          Value: Yorly-Quintero
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          LOG_DEBUG="/tmp/debug.log"
+          echo "INICIO SCRIPT" >> $LOG_DEBUG
+
+          yum update -y >> $LOG_DEBUG 2>&1
+          yum install -y httpd aws-cli unzip >> $LOG_DEBUG 2>&1
+
+          systemctl start httpd
+          systemctl enable httpd
+          echo "Apache iniciado" >> $LOG_DEBUG
+
+          BUCKET="${BucketName}"
+          S3_KEY="${AppZipKey}"
+          ZIP_BASENAME=$(basename "$S3_KEY")
+
+          echo "Bucket: $BUCKET" >> $LOG_DEBUG
+          echo "Key S3: $S3_KEY" >> $LOG_DEBUG
+
+          mkdir -p /tmp/app
+          echo "Descargando archivo desde S3..." >> $LOG_DEBUG
+          aws s3 cp "s3://$BUCKET/$S3_KEY" "/tmp/app/$ZIP_BASENAME" >> $LOG_DEBUG 2>&1
+
+          if [ -f "/tmp/app/$ZIP_BASENAME" ]; then
+            echo "ZIP descargado correctamente" >> $LOG_DEBUG
+            unzip -o "/tmp/app/$ZIP_BASENAME" -d /var/www/html/ >> $LOG_DEBUG 2>&1
+          else
+            echo "ERROR: No se descargo el ZIP" >> $LOG_DEBUG
+          fi
+
+          chmod -R 755 /var/www/html
+
+          TOKEN=$(curl -s -X PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 21600")
+          INSTANCE_ID=$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/instance-id)
+          PRIVATE_IP=$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/local-ipv4)
+          PUBLIC_IP=$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/public-ipv4)
+
+          echo "Metadata obtenida" >> $LOG_DEBUG
+
+          timedatectl set-timezone America/Bogota
+          FECHA=$(date +"%Y-%m-%d_%H-%M-%S")
+
+          cat <<EOF > /var/www/html/status.html
+          <h1>Aplicacion desplegada desde S3</h1>
+          <p>Archivo desplegado: $S3_KEY</p>
+          <p>Fecha: $FECHA</p>
+          <p>Instancia: $INSTANCE_ID</p>
+          <p>IP Publica: $PUBLIC_IP</p>
+          <p>IP Privada: $PRIVATE_IP</p>
+          EOF
+
+          LOG_FILE="/tmp/deploy-log.txt"
+          {
+            echo "==================================="
+            echo "DESPLIEGUE DE INSTANCIA"
+            echo "Fecha: $FECHA"
+            echo "Instancia: $INSTANCE_ID"
+            echo "IP Publica: $PUBLIC_IP"
+            echo "IP Privada: $PRIVATE_IP"
+            echo "Archivo desplegado: $S3_KEY"
+            echo "Bucket origen: $BUCKET"
+            echo "==================================="
+          } >> $LOG_FILE
+
+          echo "Subiendo logs a S3..." >> $LOG_DEBUG
+          aws s3 cp "$LOG_FILE" "s3://$BUCKET/logs/deploy/deploy_${!INSTANCE_ID}_${!FECHA}.txt" >> $LOG_DEBUG 2>&1
+          aws s3 cp "$LOG_DEBUG" "s3://$BUCKET/logs/debug/debug_${!INSTANCE_ID}_${!FECHA}.txt" >> /dev/null 2>&1
+
+          echo "FIN SCRIPT" >> $LOG_DEBUG
+
+  ElasticIpAddress:
+    Type: AWS::EC2::EIP
+    DependsOn: StaticWebInstance
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: EIP-Yorly-Quintero
+        - Key: Responsable
+          Value: Yorly-Quintero
+
+  ElasticIpAssociation:
+    Type: AWS::EC2::EIPAssociation
+    Properties:
+      InstanceId: !Ref StaticWebInstance
+      AllocationId: !GetAtt ElasticIpAddress.AllocationId
+
+Outputs:
+  InstanceId:
+    Description: ID de la instancia EC2
+    Value: !Ref StaticWebInstance
+    Export:
+      Name: !Sub "${AWS::StackName}-InstanceId"
+  ElasticIp:
+    Description: Direccion IP elastica asociada
+    Value: !Ref ElasticIpAddress
+    Export:
+      Name: !Sub "${AWS::StackName}-ElasticIp"
+  PrivateIpAddress:
+    Description: IP privada de la instancia EC2
+    Value: !GetAtt StaticWebInstance.PrivateIp
+    Export:
+      Name: !Sub "${AWS::StackName}-PrivateIpAddress"
+  WebsiteUrl:
+    Description: URL del sitio web en la instancia EC2
+    Value: !Sub "http://${ElasticIpAddress}/"
+    Export:
+      Name: !Sub "${AWS::StackName}-WebsiteUrl"
+  StatusPageUrl:
+    Description: URL de la pagina status.html
+    Value: !Sub "http://${ElasticIpAddress}/status.html"
+    Export:
+      Name: !Sub "${AWS::StackName}-StatusPageUrl"
