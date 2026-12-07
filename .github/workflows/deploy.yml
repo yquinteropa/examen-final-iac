@@ -1,0 +1,174 @@
+name: Deploy Infrastructure
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_zip_key:
+        description: "Ruta destino del paquete ZIP dentro del bucket S3"
+        required: true
+        default: "app/site.zip"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  Deploy:
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    env:
+      AWS_REGION: us-east-1
+      KEVIN_WEB_REPO_URL: "https://github.com/KevinDBR1/Examen-final-Cloud" 
+      STACK_S3: "S3-Yorly-Quintero"
+      STACK_IAM: "IAM-Yorly-Quintero"
+      STACK_SECURITY: "SecurityGroups-Yorly-Quintero"
+      STACK_EC2: "EC2-Yorly-Quintero"
+      STACK_ALB_ASG: "ALB-ASG-Yorly-Quintero"
+      STACK_AUTOMATION: "Automation-Yorly-Quintero"
+
+    steps:
+      - name: Checkout examen-final-iac
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Deploy Stack 1 - S3 Storage
+        run: |
+          aws cloudformation deploy \
+            --template-file templates/s3.yml \
+            --stack-name "$STACK_S3" \
+            --parameter-overrides ProjectPrefix=yorly-quintero-0192277 EnvironmentName=examen-final
+
+      - name: Package and upload Kevin web app to S3
+        run: |
+          BUCKET_NAME=$(aws cloudformation describe-stacks \
+            --stack-name "$STACK_S3" \
+            --query "Stacks[0].Outputs[?OutputKey=='BucketName'].OutputValue" \
+            --output text)
+
+          rm -rf /tmp/kevin-web /tmp/site.zip
+          git clone "$KEVIN_WEB_REPO_URL" /tmp/kevin-web
+          (cd /tmp/kevin-web && zip -r /tmp/site.zip . -x ".git*")
+          aws s3 cp /tmp/site.zip "s3://$BUCKET_NAME/${{ inputs.app_zip_key }}"
+
+      - name: Deploy Stack 2 - IAM Security
+        run: |
+          BUCKET_NAME=$(aws cloudformation describe-stacks \
+            --stack-name "$STACK_S3" \
+            --query "Stacks[0].Outputs[?OutputKey=='BucketName'].OutputValue" \
+            --output text)
+
+          aws cloudformation deploy \
+            --template-file templates/iam.yml \
+            --stack-name "$STACK_IAM" \
+            --capabilities CAPABILITY_NAMED_IAM \
+            --parameter-overrides BucketName="$BUCKET_NAME" OwnerTagName=Yorly-Quintero
+
+      - name: Deploy Stack 3 - Security Groups
+        run: |
+          aws cloudformation deploy \
+            --template-file templates/security.yml \
+            --stack-name "$STACK_SECURITY" \
+            --parameter-overrides \
+              VpcId="${{ vars.VPC_ID }}" \
+              AllowedSshCidr="${{ vars.ALLOWED_SSH_CIDR }}" \
+              AllowDirectHttpToEc2="true"
+
+      - name: Deploy Stack 4 - EC2 Estatica
+        run: |
+          BUCKET_NAME=$(aws cloudformation describe-stacks \
+            --stack-name "$STACK_S3" \
+            --query "Stacks[0].Outputs[?OutputKey=='BucketName'].OutputValue" \
+            --output text)
+          EC2_SG_ID=$(aws cloudformation describe-stacks \
+            --stack-name "$STACK_SECURITY" \
+            --query "Stacks[0].Outputs[?OutputKey=='Ec2SecurityGroupId'].OutputValue" \
+            --output text)
+          PROFILE_NAME=$(aws cloudformation describe-stacks \
+            --stack-name "$STACK_IAM" \
+            --query "Stacks[0].Outputs[?OutputKey=='Ec2InstanceProfileName'].OutputValue" \
+            --output text)
+
+          aws cloudformation deploy \
+            --template-file templates/ec2.yml \
+            --stack-name "$STACK_EC2" \
+            --parameter-overrides \
+              BucketName="$BUCKET_NAME" \
+              AppZipKey="${{ inputs.app_zip_key }}" \
+              SubnetId="${{ vars.EC2_SUBNET_ID }}" \
+              Ec2SecurityGroupId="$EC2_SG_ID" \
+              InstanceProfileName="$PROFILE_NAME"
+
+      - name: Deploy Stack 5 - ALB y Auto Scaling Group
+        run: |
+          BUCKET_NAME=$(aws cloudformation describe-stacks \
+            --stack-name "$STACK_S3" \
+            --query "Stacks[0].Outputs[?OutputKey=='BucketName'].OutputValue" \
+            --output text)
+          ALB_SG_ID=$(aws cloudformation describe-stacks \
+            --stack-name "$STACK_SECURITY" \
+            --query "Stacks[0].Outputs[?OutputKey=='AlbSecurityGroupId'].OutputValue" \
+            --output text)
+          EC2_SG_ID=$(aws cloudformation describe-stacks \
+            --stack-name "$STACK_SECURITY" \
+            --query "Stacks[0].Outputs[?OutputKey=='Ec2SecurityGroupId'].OutputValue" \
+            --output text)
+          PROFILE_NAME=$(aws cloudformation describe-stacks \
+            --stack-name "$STACK_IAM" \
+            --query "Stacks[0].Outputs[?OutputKey=='Ec2InstanceProfileName'].OutputValue" \
+            --output text)
+
+          aws cloudformation deploy \
+            --template-file templates/alb-asg.yml \
+            --stack-name "$STACK_ALB_ASG" \
+            --parameter-overrides \
+              VpcId="${{ vars.VPC_ID }}" \
+              PublicSubnetIds="${{ vars.PUBLIC_SUBNET_IDS }}" \
+              AlbSecurityGroupId="$ALB_SG_ID" \
+              Ec2SecurityGroupId="$EC2_SG_ID" \
+              InstanceProfileName="$PROFILE_NAME" \
+              BucketName="$BUCKET_NAME" \
+              AppZipKey="${{ inputs.app_zip_key }}"
+
+      - name: Deploy Stack 6 - Automatizacion y Escalabilidad Programada
+        run: |
+          BUCKET_NAME=$(aws cloudformation describe-stacks \
+            --stack-name "$STACK_S3" \
+            --query "Stacks[0].Outputs[?OutputKey=='BucketName'].OutputValue" \
+            --output text)
+          EC2_SG_ID=$(aws cloudformation describe-stacks \
+            --stack-name "$STACK_SECURITY" \
+            --query "Stacks[0].Outputs[?OutputKey=='Ec2SecurityGroupId'].OutputValue" \
+            --output text)
+          PROFILE_NAME=$(aws cloudformation describe-stacks \
+            --stack-name "$STACK_IAM" \
+            --query "Stacks[0].Outputs[?OutputKey=='Ec2InstanceProfileName'].OutputValue" \
+            --output text)
+          LT_ID=$(aws cloudformation describe-stacks \
+            --stack-name "$STACK_ALB_ASG" \
+            --query "Stacks[0].Outputs[?OutputKey=='LaunchTemplateId'].OutputValue" \
+            --output text)
+          ASG_NAME=$(aws cloudformation describe-stacks \
+            --stack-name "$STACK_ALB_ASG" \
+            --query "Stacks[0].Outputs[?OutputKey=='AutoScalingGroupName'].OutputValue" \
+            --output text)
+
+          aws cloudformation deploy \
+            --template-file templates/automation.yml \
+            --stack-name "$STACK_AUTOMATION" \
+            --capabilities CAPABILITY_IAM \
+            --parameter-overrides \
+              LaunchTemplateId="$LT_ID" \
+              AutoScalingGroupName="$ASG_NAME" \
+              BucketName="$BUCKET_NAME" \
+              AppZipKey="${{ inputs.app_zip_key }}" \
+              Ec2SecurityGroupId="$EC2_SG_ID" \
+              InstanceProfileName="$PROFILE_NAME"
+              AppZipKey="${{ inputs.app_zip_key }}" \
+              Ec2SecurityGroupId="$EC2_SG_ID" \
+              InstanceProfileName="$PROFILE_NAME"

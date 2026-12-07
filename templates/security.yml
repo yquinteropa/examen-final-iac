@@ -1,0 +1,98 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Stack 3 - Security Groups para Application Load Balancer e instancia EC2 publica
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: ID de la VPC donde se desplegaran el ALB y las instancias EC2
+  AllowedSshCidr:
+    Type: String
+    Default: 0.0.0.0/0
+    Description: CIDR permitido para SSH (puerto 22) en la EC2. Restringelo a tu IP publica en produccion
+  AllowDirectHttpToEc2:
+    Type: String
+    Default: "true"
+    AllowedValues:
+      - "true"
+      - "false"
+    Description: Permite acceso HTTP directo al puerto 80 de la EC2 estatica para validar status.html
+
+Conditions:
+  EnableDirectHttpToEc2: !Equals [!Ref AllowDirectHttpToEc2, "true"]
+
+Resources:
+  AlbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: SecurityGroups-Yorly-Quintero-ALB
+      GroupDescription: Permite trafico HTTP entrante hacia el Application Load Balancer
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+          Description: HTTP publico hacia el ALB
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          FromPort: -1
+          ToPort: -1
+          CidrIp: 0.0.0.0/0
+          Description: Salida hacia targets en la VPC y endpoints necesarios
+      Tags:
+        - Key: Name
+          Value: SecurityGroups-Yorly-Quintero-ALB
+        - Key: Responsable
+          Value: Yorly-Quintero
+
+  Ec2SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: SecurityGroups-Yorly-Quintero-EC2
+      GroupDescription: Permite trafico desde el ALB, acceso HTTP de prueba y SSH administrado
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          SourceSecurityGroupId: !Ref AlbSecurityGroup
+          Description: HTTP desde el Application Load Balancer
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: !Ref AllowedSshCidr
+          Description: SSH para diagnostico en la instancia EC2
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          FromPort: -1
+          ToPort: -1
+          CidrIp: 0.0.0.0/0
+          Description: Salida hacia S3 y repositorios de paquetes via NAT o IGW
+      Tags:
+        - Key: Name
+          Value: SecurityGroups-Yorly-Quintero-EC2
+        - Key: Responsable
+          Value: Yorly-Quintero
+
+  Ec2DirectHttpIngressRule:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: EnableDirectHttpToEc2
+    Properties:
+      GroupId: !Ref Ec2SecurityGroup
+      IpProtocol: tcp
+      FromPort: 80
+      ToPort: 80
+      CidrIp: 0.0.0.0/0
+      Description: Acceso HTTP directo a la EC2 estatica para pruebas
+
+Outputs:
+  AlbSecurityGroupId:
+    Description: ID del Security Group del Application Load Balancer
+    Value: !Ref AlbSecurityGroup
+    Export:
+      Name: !Sub "${AWS::StackName}-AlbSecurityGroupId"
+  Ec2SecurityGroupId:
+    Description: ID del Security Group de la instancia EC2
+    Value: !Ref Ec2SecurityGroup
+    Export:
+      Name: !Sub "${AWS::StackName}-Ec2SecurityGroupId"

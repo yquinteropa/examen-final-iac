@@ -1,0 +1,59 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Stack 1 - Bucket S3 privado para aplicacion web y logs de despliegue
+
+Parameters:
+  ProjectPrefix:
+    Type: String
+    Default: yorly-quintero-kevin-bermudez
+    Description: Prefijo en minusculas con nombre, apellido y codigo para nombres unicos en S3
+  EnvironmentName:
+    Type: String
+    Default: examen-final
+    AllowedValues:
+      - examen-final
+      - dev
+      - prod
+    Description: Identificador del entorno
+
+Resources:
+  PrivateAppLogsBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Delete
+    Properties:
+      BucketName: !Sub "${ProjectPrefix}-${EnvironmentName}-${AWS::AccountId}-${AWS::Region}"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      Tags:
+        - Key: Name
+          Value: !Sub "S3-Yorly-Quintero-${EnvironmentName}"
+        - Key: Proyecto
+          Value: CloudComputing-ExamenFinal
+
+Outputs:
+  BucketName:
+    Description: Nombre del bucket S3 privado
+    Value: !Ref PrivateAppLogsBucket
+    Export:
+      Name: !Sub "${AWS::StackName}-BucketName"
+  BucketArn:
+    Description: ARN del bucket S3 privado
+    Value: !GetAtt PrivateAppLogsBucket.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-BucketArn"
+  AppPrefixUri:
+    Description: Ruta S3 donde se alojan los archivos .zip de la aplicacion
+    Value: !Sub "s3://${PrivateAppLogsBucket}/app/"
+  LogsDeployPrefixUri:
+    Description: Ruta S3 para logs de despliegue
+    Value: !Sub "s3://${PrivateAppLogsBucket}/logs/deploy/"
+  LogsDebugPrefixUri:
+    Description: Ruta S3 para logs de depuracion
+    Value: !Sub "s3://${PrivateAppLogsBucket}/logs/debug/"
+   Value: !Sub "s3://${PrivateAppLogsBucket}/logs/debug/"

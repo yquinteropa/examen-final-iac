@@ -1,0 +1,78 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Stack 2 - Politica IAM de minimo privilegio, rol EC2 e Instance Profile para S3
+
+Parameters:
+  BucketName:
+    Type: String
+    Description: Nombre del bucket S3 privado creado en el Stack 1
+  OwnerTagName:
+    Type: String
+    Default: Yorly-Quintero
+    Description: Identificador del responsable para nombres y etiquetas
+
+Resources:
+  Ec2S3AccessPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub "Policy-S3-EC2-${OwnerTagName}"
+      Description: Permite descargar paquetes de app/ y subir registros a logs/deploy/ y logs/debug/
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: ReadAppArtifacts
+            Effect: Allow
+            Action:
+              - s3:GetObject
+            Resource: !Sub "arn:aws:s3:::${BucketName}/app/*"
+          - Sid: WriteDeploymentAndDebugLogs
+            Effect: Allow
+            Action:
+              - s3:PutObject
+            Resource:
+              - !Sub "arn:aws:s3:::${BucketName}/logs/deploy/*"
+              - !Sub "arn:aws:s3:::${BucketName}/logs/debug/*"
+
+  Ec2Role:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "Role-EC2-S3-${OwnerTagName}"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - ec2.amazonaws.com
+            Action:
+              - sts:AssumeRole
+      ManagedPolicyArns:
+        - !Ref Ec2S3AccessPolicy
+      Tags:
+        - Key: Name
+          Value: !Sub "Role-EC2-S3-${OwnerTagName}"
+        - Key: Responsable
+          Value: !Ref OwnerTagName
+
+  Ec2InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: !Sub "InstanceProfile-EC2-S3-${OwnerTagName}"
+      Roles:
+        - !Ref Ec2Role
+
+Outputs:
+  Ec2RoleArn:
+    Description: ARN del rol IAM para instancias EC2
+    Value: !GetAtt Ec2Role.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-Ec2RoleArn"
+  Ec2InstanceProfileName:
+    Description: Nombre del Instance Profile para asociar en EC2 y Launch Template
+    Value: !Ref Ec2InstanceProfile
+    Export:
+      Name: !Sub "${AWS::StackName}-Ec2InstanceProfileName"
+  Ec2S3AccessPolicyArn:
+    Description: ARN de la politica IAM de acceso a S3
+    Value: !Ref Ec2S3AccessPolicy
+    Export:
+      Name: !Sub "${AWS::StackName}-Ec2S3AccessPolicyArn"
