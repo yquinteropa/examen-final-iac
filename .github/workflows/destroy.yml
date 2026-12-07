@@ -1,0 +1,76 @@
+name: Destroy Infrastructure
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_destroy:
+        description: "Escribe DESTROY para confirmar la eliminacion de los stacks"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  Destroy:
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' && inputs.confirm_destroy == 'DESTROY'
+    env:
+      AWS_REGION: us-east-1
+      STACK_S3: "S3-Yorly-Quintero"
+      STACK_IAM: "IAM-Yorly-Quintero"
+      STACK_SECURITY: "SecurityGroups-Yorly-Quintero"
+      STACK_EC2: "EC2-Yorly-Quintero"
+      STACK_ALB_ASG: "ALB-ASG-Yorly-Quintero"
+      STACK_AUTOMATION: "Automation-Yorly-Quintero"
+
+    steps:
+      - name: Checkout examen-final-iac
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Delete Stack 6 - Automation
+        run: |
+          aws cloudformation delete-stack --stack-name "$STACK_AUTOMATION"
+          aws cloudformation wait stack-delete-complete --stack-name "$STACK_AUTOMATION"
+
+      - name: Delete Stack 5 - ALB and Auto Scaling Group
+        run: |
+          aws cloudformation delete-stack --stack-name "$STACK_ALB_ASG"
+          aws cloudformation wait stack-delete-complete --stack-name "$STACK_ALB_ASG"
+
+      - name: Delete Stack 4 - EC2 Estatica
+        run: |
+          aws cloudformation delete-stack --stack-name "$STACK_EC2"
+          aws cloudformation wait stack-delete-complete --stack-name "$STACK_EC2"
+
+      - name: Delete Stack 3 - Security Groups
+        run: |
+          aws cloudformation delete-stack --stack-name "$STACK_SECURITY"
+          aws cloudformation wait stack-delete-complete --stack-name "$STACK_SECURITY"
+
+      - name: Delete Stack 2 - IAM Security
+        run: |
+          aws cloudformation delete-stack --stack-name "$STACK_IAM"
+          aws cloudformation wait stack-delete-complete --stack-name "$STACK_IAM"
+
+      - name: Empty S3 bucket before deleting Stack 1
+        run: |
+          BUCKET_NAME=$(aws cloudformation describe-stacks \
+            --stack-name "$STACK_S3" \
+            --query "Stacks[0].Outputs[?OutputKey=='BucketName'].OutputValue" \
+            --output text || true)
+          if [ -n "$BUCKET_NAME" ]; then
+            aws s3 rm "s3://$BUCKET_NAME" --recursive || true
+          fi
+
+      - name: Delete Stack 1 - S3 Storage
+        run: |
+          aws cloudformation delete-stack --stack-name "$STACK_S3"
+          aws cloudformation wait stack-delete-complete --stack-name "$STACK_S3"
