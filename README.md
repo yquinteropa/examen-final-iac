@@ -2,7 +2,7 @@
 
 Repositorio de Infraestructura como Código para **CloudComputing Electiva S.A.** mediante AWS CloudFormation y GitHub Actions. El sitio web estático o aplicación va en un repositorio separado a cargo de Kevin Bermudez.
 
-## Integrantes
+## Integrantes ..
 
 - **Yorly Quintero** (Código: 0192277)
 - **Kevin Bermudez** (Código: 0192299)
