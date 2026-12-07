@@ -4,7 +4,7 @@ Description: Stack 1 - Bucket S3 privado para aplicacion web y logs de despliegu
 Parameters:
   ProjectPrefix:
     Type: String
-    Default: yorly-quintero-kevin-bermudez
+    Default: yorly-quintero-0192277
     Description: Prefijo en minusculas con nombre, apellido y codigo para nombres unicos en S3
   EnvironmentName:
     Type: String
@@ -56,4 +56,3 @@ Outputs:
   LogsDebugPrefixUri:
     Description: Ruta S3 para logs de depuracion
     Value: !Sub "s3://${PrivateAppLogsBucket}/logs/debug/"
-   Value: !Sub "s3://${PrivateAppLogsBucket}/logs/debug/"
