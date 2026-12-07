@@ -4,7 +4,7 @@ Description: Stack 1 - Bucket S3 privado para aplicacion web y logs de despliegu
 Parameters:
   ProjectPrefix:
     Type: String
-    Default: yorly-quintero-0192277
+    Default: yorly-quintero-kevin-bermudez
     Description: Prefijo en minusculas con nombre, apellido y codigo para nombres unicos en S3
   EnvironmentName:
     Type: String
@@ -18,7 +18,7 @@ Parameters:
 Resources:
   PrivateAppLogsBucket:
     Type: AWS::S3::Bucket
-    DeletionPolicy: Retain
+    DeletionPolicy: Delete
     Properties:
       BucketName: !Sub "${ProjectPrefix}-${EnvironmentName}-${AWS::AccountId}-${AWS::Region}"
       PublicAccessBlockConfiguration:
@@ -35,30 +35,6 @@ Resources:
           Value: !Sub "S3-Yorly-Quintero-${EnvironmentName}"
         - Key: Proyecto
           Value: CloudComputing-ExamenFinal
-
-  AppFolderMarker:
-    Type: AWS::S3::Object
-    DependsOn: PrivateAppLogsBucket
-    Properties:
-      Bucket: !Ref PrivateAppLogsBucket
-      Key: app/
-      Body: ""
-
-  LogsDeployFolderMarker:
-    Type: AWS::S3::Object
-    DependsOn: PrivateAppLogsBucket
-    Properties:
-      Bucket: !Ref PrivateAppLogsBucket
-      Key: logs/deploy/
-      Body: ""
-
-  LogsDebugFolderMarker:
-    Type: AWS::S3::Object
-    DependsOn: PrivateAppLogsBucket
-    Properties:
-      Bucket: !Ref PrivateAppLogsBucket
-      Key: logs/debug/
-      Body: ""
 
 Outputs:
   BucketName:
@@ -80,3 +56,4 @@ Outputs:
   LogsDebugPrefixUri:
     Description: Ruta S3 para logs de depuracion
     Value: !Sub "s3://${PrivateAppLogsBucket}/logs/debug/"
+   Value: !Sub "s3://${PrivateAppLogsBucket}/logs/debug/"
